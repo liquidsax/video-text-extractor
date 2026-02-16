@@ -8,7 +8,7 @@ from core.config import Settings
 from core.errors import ExternalCommandError, SubtitleNotFoundError
 
 
-def run_command(args: list[str], cwd: Path | None = None) -> str:
+def run_command(args: list[str], cwd: Path | None = None, error_code: str = "COMMAND_FAILED") -> str:
     proc = subprocess.run(
         args,
         cwd=str(cwd) if cwd else None,
@@ -18,7 +18,7 @@ def run_command(args: list[str], cwd: Path | None = None) -> str:
     )
     if proc.returncode != 0:
         stderr = proc.stderr.strip() or "Unknown error"
-        raise ExternalCommandError(f"Command failed: {' '.join(args)} | {stderr}", code="YT_DLP_FAILED")
+        raise ExternalCommandError(f"Command failed: {' '.join(args)} | {stderr}", code=error_code)
     return proc.stdout
 
 
@@ -30,7 +30,8 @@ def fetch_video_metadata(url: str, settings: Settings) -> dict:
             "--dump-single-json",
             "--no-warnings",
             url,
-        ]
+        ],
+        error_code="YT_DLP_FAILED",
     )
 
     try:
@@ -125,6 +126,7 @@ def download_subtitles(url: str, job_dir: Path, lang: str, settings: Settings) -
             url,
         ],
         cwd=job_dir,
+        error_code="YT_DLP_FAILED",
     )
 
     return _pick_subtitle_file(job_dir, lang)
@@ -135,19 +137,44 @@ def download_audio(url: str, job_dir: Path, settings: Settings) -> Path:
         [
             settings.ytdlp_bin,
             "-f",
-            "ba",
-            "--extract-audio",
-            "--audio-format",
-            "mp3",
+            "ba/best",
+            "--no-playlist",
             "-o",
-            str(job_dir / "audio.%(ext)s"),
+            str(job_dir / "audio_raw.%(ext)s"),
             url,
         ],
         cwd=job_dir,
+        error_code="YT_DLP_FAILED",
     )
 
-    candidates = sorted(job_dir.glob("audio.*"))
+    candidates = sorted(path for path in job_dir.glob("audio_raw.*") if path.suffix.lower() != ".part")
     if not candidates:
         raise ExternalCommandError("Audio download finished but no audio file was found", code="AUDIO_NOT_FOUND")
 
+    candidates.sort(key=lambda path: path.stat().st_size, reverse=True)
     return candidates[0]
+
+
+def preprocess_audio_for_whisper(audio_path: Path, job_dir: Path, settings: Settings) -> Path:
+    target_path = job_dir / "audio_whisper.wav"
+    run_command(
+        [
+            settings.ffmpeg_bin,
+            "-y",
+            "-i",
+            str(audio_path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            str(settings.audio_target_sample_rate),
+            "-af",
+            settings.audio_filter_chain,
+            str(target_path),
+        ],
+        cwd=job_dir,
+        error_code="FFMPEG_PREPROCESS_FAILED",
+    )
+    if not target_path.exists():
+        raise ExternalCommandError("ffmpeg preprocessing finished but output WAV is missing", code="AUDIO_PREPROCESS_FAILED")
+    return target_path

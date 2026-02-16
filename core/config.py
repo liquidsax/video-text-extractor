@@ -30,6 +30,13 @@ class Settings(BaseSettings):
     whisper_device: str = "auto"
     whisper_cpu_compute_type: str = "int8"
     whisper_gpu_compute_type: str = "float16"
+    whisper_gpu_fallback_compute_type: str = "int8_float16"
+    whisper_cpu_balanced_model: str = "medium"
+    whisper_gpu_balanced_model: str = "medium"
+    whisper_accurate_model: str = "large-v3"
+
+    audio_target_sample_rate: int = 16000
+    audio_filter_chain: str = "highpass=f=80,lowpass=f=7600,loudnorm=I=-16:TP=-1.5:LRA=11"
 
     run_profile: str = "cpu"
 

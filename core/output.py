@@ -42,6 +42,8 @@ def write_outputs(
     source: str,
     language: str | None,
     video_metadata: dict,
+    transcriber_model: str | None = None,
+    transcriber_device: str | None = None,
 ) -> dict[str, str]:
     artifacts: dict[str, str] = {}
 
@@ -61,6 +63,8 @@ def write_outputs(
             "job_id": job_id,
             "source": source,
             "language": language,
+            "transcriber_model": transcriber_model,
+            "transcriber_device": transcriber_device,
             "segment_count": len(segments),
             "video": {
                 "id": video_metadata.get("id"),
@@ -68,6 +72,18 @@ def write_outputs(
                 "duration": video_metadata.get("duration"),
                 "uploader": video_metadata.get("uploader"),
                 "webpage_url": video_metadata.get("webpage_url"),
+            },
+            "metadata": {
+                key: value
+                for key, value in video_metadata.items()
+                if key
+                not in {
+                    "id",
+                    "title",
+                    "duration",
+                    "uploader",
+                    "webpage_url",
+                }
             },
             "segments": [
                 {

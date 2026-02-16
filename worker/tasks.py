@@ -41,6 +41,8 @@ def process_job_task(job_id: str) -> dict:
             message="Completed",
             source=result.source,
             language=result.language,
+            transcriber_model=result.transcriber_model or "",
+            transcriber_device=result.transcriber_device or "",
             queue_health="ok",
             artifacts=result.artifacts,
             error_code="",

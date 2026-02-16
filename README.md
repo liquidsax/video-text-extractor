@@ -5,6 +5,7 @@
 - 输入任意 `yt-dlp` 可解析视频链接
 - 优先抓取平台字幕（CC/自动字幕）
 - 无字幕时自动切换 `faster-whisper` 转录
+- Whisper 支持 `fast / balanced / accurate` 质量档位与热词提示
 - 输出 `txt`、`srt`、`json`
 - `REST API + Swagger` 调用方式
 - `Redis + RQ` 异步队列（支持重试）
@@ -15,7 +16,7 @@
 
 1. API 接收任务（视频 URL、语言偏好等）。
 2. Worker 先尝试字幕直取（快、便宜）。
-3. 字幕不可用时，下载音频并执行 Whisper 转录。
+3. 字幕不可用时，下载原始音频 -> `ffmpeg` 预处理到 16k 单声道 -> Whisper 转录。
 4. 统一导出 `txt/srt/json` 结果。
 5. 通过任务接口查询状态并下载文件。
 
@@ -87,7 +88,8 @@ docker compose --profile gpu -f docker-compose.yml -f docker-compose.gpu.yml up 
 3. 填写 B 站视频链接（例如 `https://www.bilibili.com/video/BV...`）
 4. 点击“提交任务”
 5. 等待状态变为 `succeeded`
-6. 点击下载 `TXT / SRT / JSON`
+6. 任务成功后直接在网页查看“全文 + 分段”，支持搜索与复制
+7. 按需下载 `TXT / SRT / JSON`
 
 说明：
 
@@ -116,6 +118,8 @@ curl -X POST "http://localhost:8000/v1/jobs" \
     "force_whisper": false,
     "output_formats": ["txt", "srt", "json"],
     "whisper_language": null,
+    "quality_preset": "balanced",
+    "vocab_hints": ["LoRA", "蒸馏", "推理加速"],
     "priority": "normal"
   }'
 ```
@@ -152,6 +156,8 @@ curl -H "X-API-Key: change-this-key" \
 - `ok`：任务在队列/注册表中可追踪
 - `unknown`：任务刚入队（宽限期内）或暂时无法判定
 - `orphaned`：检测到孤儿任务，系统会自动标记为 `failed`
+- `transcriber_model`：实际使用的 Whisper 模型（例如 `medium`）
+- `transcriber_device`：实际使用设备（`cpu/cuda`）
 
 ### 5.3 获取产物列表
 
@@ -171,6 +177,21 @@ curl -H "X-API-Key: change-this-key" \
   "http://localhost:8000/v1/jobs/<job_id>/result?format=txt" -o result.txt
 ```
 
+### 5.5 在线预览结果（不下载文件）
+
+`GET /v1/jobs/{job_id}/preview`
+
+返回：
+
+- `plain_text`：全文文本
+- `segments`：分段列表（`index/start/end/text`）
+- `video_url`：原视频链接（用于网页“按时间跳转”）
+
+```bash
+curl -H "X-API-Key: change-this-key" \
+  "http://localhost:8000/v1/jobs/<job_id>/preview"
+```
+
 ## 7. 输出文件说明
 
 每个任务会在 `data/jobs/<job_id>/` 生成结果：
@@ -188,6 +209,11 @@ curl -H "X-API-Key: change-this-key" \
 - `QUEUE_ORPHAN_GRACE_SECONDS`：孤儿任务判定宽限秒数（默认 20）
 - `WHISPER_MODEL`：模型名（如 `small`、`medium`）
 - `WHISPER_DEVICE`：`auto/cpu/cuda`
+- `WHISPER_CPU_BALANCED_MODEL`：CPU 下 balanced 档模型（默认 `medium`）
+- `WHISPER_GPU_BALANCED_MODEL`：GPU 下 balanced 档模型（默认 `medium`）
+- `WHISPER_ACCURATE_MODEL`：accurate 档模型（默认 `large-v3`）
+- `AUDIO_TARGET_SAMPLE_RATE`：预处理采样率（默认 `16000`）
+- `AUDIO_FILTER_CHAIN`：ffmpeg 预处理滤镜链
 - `RUN_PROFILE`：`cpu` 或 `gpu`
 
 ## 9. 本地开发运行（不走 Docker）

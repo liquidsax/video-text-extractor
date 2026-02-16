@@ -46,6 +46,8 @@ class JobStore:
             "queue_name": "",
             "source": "",
             "language": "",
+            "transcriber_model": "",
+            "transcriber_device": "",
             "error_code": "",
             "error_message": "",
             "created_at": now,
@@ -72,6 +74,8 @@ class JobStore:
         message: str | None = None,
         source: str | None = None,
         language: str | None = None,
+        transcriber_model: str | None = None,
+        transcriber_device: str | None = None,
         queue_health: str | None = None,
         rq_job_id: str | None = None,
         queue_name: str | None = None,
@@ -91,6 +95,10 @@ class JobStore:
             mapping["source"] = source
         if language is not None:
             mapping["language"] = language
+        if transcriber_model is not None:
+            mapping["transcriber_model"] = transcriber_model
+        if transcriber_device is not None:
+            mapping["transcriber_device"] = transcriber_device
         if queue_health is not None:
             mapping["queue_health"] = queue_health
         if rq_job_id is not None:
@@ -119,6 +127,8 @@ class JobStore:
             "message": raw.get("message") or None,
             "source": raw.get("source") or None,
             "language": raw.get("language") or None,
+            "transcriber_model": raw.get("transcriber_model") or None,
+            "transcriber_device": raw.get("transcriber_device") or None,
             "queue_health": raw.get("queue_health") or "unknown",
             "rq_job_id": raw.get("rq_job_id") or None,
             "queue_name": raw.get("queue_name") or None,

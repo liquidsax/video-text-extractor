@@ -10,6 +10,7 @@ def test_transcriber_import_failure_maps_to_stable_error(monkeypatch: pytest.Mon
         raise ModuleNotFoundError("No module named 'requests'")
 
     monkeypatch.setattr(transcriber.importlib, "import_module", raise_missing_module)
+    transcriber._get_whisper_model_class.cache_clear()
     transcriber._get_model_cached.cache_clear()
 
     with pytest.raises(TranscriptionError) as exc:

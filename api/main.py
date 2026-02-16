@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
@@ -10,7 +12,14 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from core.config import get_settings
 from core.logging_utils import configure_logging
 from core.queueing import enqueue_job, inspect_rq_job_health, should_fail_orphaned_job
-from core.schemas import ArtifactsResponse, CreateJobRequest, CreateJobResponse, JobStatusResponse
+from core.schemas import (
+    ArtifactsResponse,
+    CreateJobRequest,
+    CreateJobResponse,
+    JobPreviewResponse,
+    JobStatusResponse,
+    PreviewSegment,
+)
 from core.store import JobStore
 
 settings = get_settings()
@@ -28,32 +37,66 @@ UI_HTML = """
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>视频文字摘取工具</title>
   <style>
-    :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e; --ok:#238636; --warn:#d29922; --err:#f85149; }
+    :root {
+      --bg:#0d1117;
+      --panel:#161b22;
+      --line:#30363d;
+      --text:#e6edf3;
+      --muted:#8b949e;
+      --ok:#238636;
+      --warn:#d29922;
+      --err:#f85149;
+      --accent:#1f6feb;
+      --chip:#0b0f14;
+    }
     body { margin:0; font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
-    .wrap { max-width: 920px; margin: 24px auto; padding: 0 16px; }
+    .wrap { max-width: 1120px; margin: 24px auto; padding: 0 16px; }
     .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
     h1 { margin: 0 0 8px; font-size: 22px; }
     .muted { color: var(--muted); font-size: 13px; }
     .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .preview-grid { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
     .full { grid-column: 1 / -1; }
     label { display:block; font-size: 13px; margin-bottom: 6px; color: var(--muted); }
-    input, select, button, textarea { width:100%; box-sizing: border-box; border:1px solid var(--line); border-radius: 8px; background:#0b0f14; color:var(--text); padding:10px; }
-    textarea { min-height: 90px; resize: vertical; }
-    button { background:#1f6feb; border-color:#1f6feb; cursor:pointer; font-weight:600; }
+    input, select, button, textarea {
+      width:100%;
+      box-sizing: border-box;
+      border:1px solid var(--line);
+      border-radius: 8px;
+      background:var(--chip);
+      color:var(--text);
+      padding:10px;
+    }
+    textarea { min-height: 260px; resize: vertical; line-height: 1.6; }
+    button { background:var(--accent); border-color:var(--accent); cursor:pointer; font-weight:600; }
     button.secondary { background: transparent; border-color: var(--line); }
+    button.ghost { background: var(--chip); border-color: var(--line); }
     .row { display:flex; gap: 8px; }
     .row > * { flex: 1; }
     .status { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; font-size: 13px; }
+    .status-box { max-height: 220px; overflow: auto; }
     .ok { color: var(--ok); } .warn { color: var(--warn); } .err { color: var(--err); }
     .links button { width:auto; margin-right: 10px; }
-    @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+    .meta { display:flex; gap:8px; flex-wrap:wrap; margin-bottom: 8px; }
+    .tag { border:1px solid var(--line); border-radius: 999px; padding:2px 10px; font-size: 12px; color: var(--muted); }
+    .seg-list { max-height: 420px; overflow:auto; border:1px solid var(--line); border-radius:8px; }
+    .seg-item { padding:10px; border-bottom:1px solid var(--line); }
+    .seg-item:last-child { border-bottom:none; }
+    .seg-time { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    .seg-text { white-space: pre-wrap; }
+    .seg-actions { margin-top: 8px; display:flex; gap:8px; }
+    mark { background: rgba(210, 153, 34, 0.35); color: var(--text); border-radius: 3px; padding: 0 2px; }
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: 1fr; }
+      .preview-grid { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="card">
       <h1>视频文字摘取工具</h1>
-      <div class="muted">填入 B 站/YouTube 链接，提交后自动轮询任务状态，完成后直接下载 txt/srt/json。</div>
+      <div class="muted">提交链接后自动轮询任务。完成后可在网页直接阅读全文/分段，支持搜索、复制和时间戳跳转。</div>
     </div>
 
     <div class="card">
@@ -82,11 +125,23 @@ UI_HTML = """
           <input id="whisperLang" type="text" placeholder="如 zh / en，留空自动检测" />
         </div>
         <div>
+          <label>质量档位</label>
+          <select id="qualityPreset">
+            <option value="fast">fast（快）</option>
+            <option value="balanced" selected>balanced（平衡）</option>
+            <option value="accurate">accurate（高精度）</option>
+          </select>
+        </div>
+        <div>
           <label>强制走 Whisper</label>
           <select id="forceWhisper">
             <option value="false">false</option>
             <option value="true">true</option>
           </select>
+        </div>
+        <div class="full">
+          <label>热词提示（逗号分隔，可选）</label>
+          <input id="vocabHints" type="text" placeholder="例如：大模型, 蒸馏, LoRA, 推理加速" />
         </div>
       </div>
       <div style="height: 10px"></div>
@@ -100,15 +155,47 @@ UI_HTML = """
     </div>
 
     <div class="card">
-      <div id="status" class="status muted">等待提交任务...</div>
+      <div id="status" class="status status-box muted">等待提交任务...</div>
       <div style="height: 8px"></div>
       <div class="links" id="links"></div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div>
+          <h2 style="margin:0 0 8px;font-size:18px;">结果预览</h2>
+          <div class="muted">任务成功后可直接查看文本，不需要去文件管理器找结果文件。</div>
+        </div>
+      </div>
+      <div style="height:10px"></div>
+      <div class="row">
+        <input id="searchInput" type="text" placeholder="搜索关键词（只过滤分段列表）" />
+        <button id="applySearchBtn" class="ghost" type="button">搜索</button>
+        <button id="clearSearchBtn" class="ghost" type="button">清空</button>
+      </div>
+      <div style="height:10px"></div>
+      <div class="row">
+        <button id="loadPreviewBtn" class="secondary" type="button">加载预览</button>
+        <button id="copyAllBtn" class="secondary" type="button">复制全文</button>
+      </div>
+      <div style="height:10px"></div>
+      <div class="meta" id="previewMeta"></div>
+      <div class="preview-grid">
+        <div>
+          <label>全文</label>
+          <textarea id="plainText" readonly placeholder="任务完成后会自动显示全文"></textarea>
+        </div>
+        <div>
+          <label>分段</label>
+          <div id="segmentList" class="seg-list muted">暂无分段数据</div>
+        </div>
+      </div>
     </div>
   </div>
 
   <script>
     const $ = (id) => document.getElementById(id);
-    const state = { timer: null };
+    const state = { timer: null, preview: null };
 
     function apiHeaders() {
       const key = $("apiKey").value.trim();
@@ -117,8 +204,50 @@ UI_HTML = """
 
     function setStatus(text, level = "muted") {
       const box = $("status");
-      box.className = `status ${level}`;
+      box.className = `status status-box ${level}`;
       box.textContent = text;
+    }
+
+    function escapeHtml(value) {
+      return value
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+    }
+
+    function formatSecondsToClock(sec) {
+      const total = Math.max(0, Math.floor(sec));
+      const h = String(Math.floor(total / 3600)).padStart(2, "0");
+      const m = String(Math.floor((total % 3600) / 60)).padStart(2, "0");
+      const s = String(total % 60).padStart(2, "0");
+      return `${h}:${m}:${s}`;
+    }
+
+    function highlightText(text, keyword) {
+      const safe = escapeHtml(text);
+      if (!keyword) return safe;
+      const escapedKeyword = keyword
+        .split("")
+        .map((ch) => "\\\\^$.*+?()[]{}|".includes(ch) ? `\\\\${ch}` : ch)
+        .join("");
+      const re = new RegExp(escapedKeyword, "ig");
+      return safe.replace(re, (m) => `<mark>${m}</mark>`);
+    }
+
+    async function copyText(value) {
+      if (!value) return;
+      try {
+        await navigator.clipboard.writeText(value);
+      } catch (_) {
+        const area = document.createElement("textarea");
+        area.value = value;
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      }
     }
 
     async function downloadWithAuth(jobId, fmt) {
@@ -161,6 +290,15 @@ UI_HTML = """
       };
     }
 
+    async function fetchPreview(jobId) {
+      const res = await fetch(`/v1/jobs/${jobId}/preview`, { headers: { "X-API-Key": $("apiKey").value.trim() } });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || JSON.stringify(data));
+      }
+      return data;
+    }
+
     async function fetchStatus(jobId) {
       const res = await fetch(`/v1/jobs/${jobId}`, { headers: { "X-API-Key": $("apiKey").value.trim() } });
       const data = await res.json();
@@ -177,6 +315,77 @@ UI_HTML = """
       }
     }
 
+    function renderPreviewMeta(preview) {
+      const tags = [];
+      if (preview.source) tags.push(`来源: ${preview.source}`);
+      if (preview.language) tags.push(`语言: ${preview.language}`);
+      tags.push(`分段: ${preview.segments.length}`);
+      $("previewMeta").innerHTML = tags.map((item) => `<span class="tag">${escapeHtml(item)}</span>`).join("");
+    }
+
+    function renderSegments() {
+      const holder = $("segmentList");
+      const preview = state.preview;
+      if (!preview || !preview.segments || !preview.segments.length) {
+        holder.className = "seg-list muted";
+        holder.textContent = "暂无分段数据";
+        return;
+      }
+
+      const keyword = $("searchInput").value.trim();
+      const filtered = keyword
+        ? preview.segments.filter((seg) => seg.text.toLowerCase().includes(keyword.toLowerCase()))
+        : preview.segments;
+
+      if (!filtered.length) {
+        holder.className = "seg-list muted";
+        holder.textContent = "没有匹配该关键词的分段";
+        return;
+      }
+
+      holder.className = "seg-list";
+      holder.innerHTML = filtered.map((seg) => {
+        const startClock = formatSecondsToClock(seg.start);
+        const endClock = formatSecondsToClock(seg.end);
+        const jumpUrl = preview.video_url
+          ? `${preview.video_url}${preview.video_url.includes("?") ? "&" : "?"}t=${Math.floor(seg.start)}`
+          : "";
+        return `
+          <div class="seg-item">
+            <div class="seg-time">#${seg.index} | ${startClock} - ${endClock}</div>
+            <div class="seg-text">${highlightText(seg.text, keyword)}</div>
+            <div class="seg-actions">
+              <button class="ghost" type="button" data-copy-ts="${startClock}">复制时间戳</button>
+              ${jumpUrl ? `<button class="ghost" type="button" data-jump-url="${escapeHtml(jumpUrl)}">定位链接</button>` : ""}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      holder.querySelectorAll("[data-copy-ts]").forEach((node) => {
+        node.addEventListener("click", async () => {
+          await copyText(node.getAttribute("data-copy-ts"));
+          setStatus("已复制时间戳。", "ok");
+        });
+      });
+      holder.querySelectorAll("[data-jump-url]").forEach((node) => {
+        node.addEventListener("click", () => {
+          const url = node.getAttribute("data-jump-url");
+          if (url) {
+            window.open(url, "_blank");
+          }
+        });
+      });
+    }
+
+    async function loadPreview(jobId) {
+      const data = await fetchPreview(jobId);
+      state.preview = data;
+      $("plainText").value = data.plain_text || "";
+      renderPreviewMeta(data);
+      renderSegments();
+    }
+
     function startPolling(jobId) {
       stopPolling();
       state.timer = setInterval(async () => {
@@ -185,6 +394,7 @@ UI_HTML = """
           setStatus(JSON.stringify(data, null, 2), data.status === "failed" ? "err" : (data.status === "succeeded" ? "ok" : "warn"));
           if (data.status === "succeeded") {
             renderLinks(jobId);
+            await loadPreview(jobId);
             stopPolling();
           }
           if (data.status === "failed") {
@@ -212,11 +422,18 @@ UI_HTML = """
         force_whisper: $("forceWhisper").value === "true",
         output_formats: ["txt", "srt", "json"],
         whisper_language: $("whisperLang").value.trim() || null,
+        quality_preset: $("qualityPreset").value,
+        vocab_hints: $("vocabHints").value.split(",").map((s) => s.trim()).filter(Boolean),
         priority: $("priority").value
       };
 
       setStatus("正在提交任务...", "warn");
       $("links").innerHTML = "";
+      $("previewMeta").innerHTML = "";
+      $("plainText").value = "";
+      $("segmentList").className = "seg-list muted";
+      $("segmentList").textContent = "暂无分段数据";
+      state.preview = null;
       try {
         const res = await fetch("/v1/jobs", { method: "POST", headers: apiHeaders(), body: JSON.stringify(payload) });
         const data = await res.json();
@@ -242,9 +459,38 @@ UI_HTML = """
         setStatus(JSON.stringify(data, null, 2), data.status === "failed" ? "err" : (data.status === "succeeded" ? "ok" : "warn"));
         if (data.status === "succeeded") {
           renderLinks(jobId);
+          await loadPreview(jobId);
         }
       } catch (err) {
         setStatus("查询失败: " + err.message, "err");
+      }
+    });
+
+    $("applySearchBtn").addEventListener("click", () => renderSegments());
+    $("clearSearchBtn").addEventListener("click", () => {
+      $("searchInput").value = "";
+      renderSegments();
+    });
+    $("searchInput").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        renderSegments();
+      }
+    });
+    $("copyAllBtn").addEventListener("click", async () => {
+      await copyText($("plainText").value);
+      setStatus("已复制全文。", "ok");
+    });
+    $("loadPreviewBtn").addEventListener("click", async () => {
+      const jobId = $("jobId").value.trim();
+      if (!jobId) {
+        setStatus("请先填写 Job ID。", "err");
+        return;
+      }
+      try {
+        await loadPreview(jobId);
+        setStatus("预览加载完成。", "ok");
+      } catch (err) {
+        setStatus("加载预览失败: " + err.message, "err");
       }
     });
   </script>
@@ -309,6 +555,11 @@ def _heal_orphaned_job_if_needed(job_id: str, record: dict, store_obj: JobStore,
     )
     healed = store_obj.get_job(job_id) or record
     return healed, "orphaned"
+
+
+def _read_json_file(path: Path) -> dict:
+    with path.open("r", encoding="utf-8") as fp:
+        return json.load(fp)
 
 
 @app.middleware("http")
@@ -410,6 +661,8 @@ def get_job_status(job_id: str, x_api_key: str | None = Header(default=None)) ->
         message=record["message"],
         source=record["source"],
         language=record["language"],
+        transcriber_model=record.get("transcriber_model"),
+        transcriber_device=record.get("transcriber_device"),
         queue_health=queue_health if record["status"] == "queued" else (record.get("queue_health") or "ok"),
         error_code=record["error_code"],
         error_message=record["error_message"],
@@ -426,6 +679,45 @@ def get_job_artifacts(job_id: str, x_api_key: str | None = Header(default=None))
         raise HTTPException(status_code=404, detail="Job not found")
 
     return ArtifactsResponse(job_id=job_id, status=record["status"], artifacts=record["artifacts"])
+
+
+@app.get("/v1/jobs/{job_id}/preview", response_model=JobPreviewResponse)
+def get_job_preview(job_id: str, x_api_key: str | None = Header(default=None)) -> JobPreviewResponse:
+    record = store.get_job(job_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if record["status"] != "succeeded":
+        raise HTTPException(status_code=409, detail=f"Job status is {record['status']}, preview unavailable")
+
+    txt_path = store.get_artifact_path(job_id, "txt")
+    json_path = store.get_artifact_path(job_id, "json")
+    if not txt_path or not json_path:
+        raise HTTPException(status_code=404, detail="Preview requires txt and json artifacts")
+
+    payload = _read_json_file(json_path)
+    plain_text = txt_path.read_text(encoding="utf-8")
+
+    raw_segments = payload.get("segments") or []
+    segments = [
+        PreviewSegment(
+            index=int(item.get("index") or idx + 1),
+            start=float(item.get("start") or 0.0),
+            end=float(item.get("end") or 0.0),
+            text=str(item.get("text") or "").strip(),
+        )
+        for idx, item in enumerate(raw_segments)
+        if str(item.get("text") or "").strip()
+    ]
+    video = payload.get("video") or {}
+
+    return JobPreviewResponse(
+        job_id=job_id,
+        source=payload.get("source"),
+        language=payload.get("language"),
+        video_url=video.get("webpage_url"),
+        plain_text=plain_text,
+        segments=segments,
+    )
 
 
 @app.get("/v1/jobs/{job_id}/result")
