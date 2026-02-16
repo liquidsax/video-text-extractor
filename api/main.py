@@ -5,7 +5,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from core.config import get_settings
 from core.logging_utils import configure_logging
@@ -20,6 +20,236 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title=settings.app_name, version="0.1.0")
 store = JobStore()
 
+UI_HTML = """
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>视频文字摘取工具</title>
+  <style>
+    :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e; --ok:#238636; --warn:#d29922; --err:#f85149; }
+    body { margin:0; font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width: 920px; margin: 24px auto; padding: 0 16px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+    h1 { margin: 0 0 8px; font-size: 22px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .full { grid-column: 1 / -1; }
+    label { display:block; font-size: 13px; margin-bottom: 6px; color: var(--muted); }
+    input, select, button, textarea { width:100%; box-sizing: border-box; border:1px solid var(--line); border-radius: 8px; background:#0b0f14; color:var(--text); padding:10px; }
+    textarea { min-height: 90px; resize: vertical; }
+    button { background:#1f6feb; border-color:#1f6feb; cursor:pointer; font-weight:600; }
+    button.secondary { background: transparent; border-color: var(--line); }
+    .row { display:flex; gap: 8px; }
+    .row > * { flex: 1; }
+    .status { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; font-size: 13px; }
+    .ok { color: var(--ok); } .warn { color: var(--warn); } .err { color: var(--err); }
+    .links button { width:auto; margin-right: 10px; }
+    @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>视频文字摘取工具</h1>
+      <div class="muted">填入 B 站/YouTube 链接，提交后自动轮询任务状态，完成后直接下载 txt/srt/json。</div>
+    </div>
+
+    <div class="card">
+      <div class="grid">
+        <div class="full">
+          <label>API Key（填你的 .env 里的 API_KEY）</label>
+          <input id="apiKey" type="password" placeholder="例如：change-this-key" />
+        </div>
+        <div class="full">
+          <label>视频链接</label>
+          <input id="url" type="url" placeholder="https://www.bilibili.com/video/BV..." />
+        </div>
+        <div>
+          <label>语言偏好（逗号分隔）</label>
+          <input id="langs" type="text" value="zh-Hans,zh,en" />
+        </div>
+        <div>
+          <label>优先级</label>
+          <select id="priority">
+            <option value="normal">normal</option>
+            <option value="high">high</option>
+          </select>
+        </div>
+        <div>
+          <label>Whisper 语言（空=自动）</label>
+          <input id="whisperLang" type="text" placeholder="如 zh / en，留空自动检测" />
+        </div>
+        <div>
+          <label>强制走 Whisper</label>
+          <select id="forceWhisper">
+            <option value="false">false</option>
+            <option value="true">true</option>
+          </select>
+        </div>
+      </div>
+      <div style="height: 10px"></div>
+      <div class="row">
+        <button id="submitBtn">提交任务</button>
+        <button id="checkBtn" class="secondary">查询当前任务</button>
+      </div>
+      <div style="height: 10px"></div>
+      <label>当前 Job ID</label>
+      <input id="jobId" type="text" placeholder="提交任务后自动填充，也可手动粘贴已有 Job ID" />
+    </div>
+
+    <div class="card">
+      <div id="status" class="status muted">等待提交任务...</div>
+      <div style="height: 8px"></div>
+      <div class="links" id="links"></div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const state = { timer: null };
+
+    function apiHeaders() {
+      const key = $("apiKey").value.trim();
+      return key ? { "Content-Type": "application/json", "X-API-Key": key } : { "Content-Type": "application/json" };
+    }
+
+    function setStatus(text, level = "muted") {
+      const box = $("status");
+      box.className = `status ${level}`;
+      box.textContent = text;
+    }
+
+    async function downloadWithAuth(jobId, fmt) {
+      const res = await fetch(`/v1/jobs/${jobId}/result?format=${fmt}`, {
+        headers: { "X-API-Key": $("apiKey").value.trim() }
+      });
+      if (!res.ok) {
+        let detail = "下载失败";
+        try {
+          const payload = await res.json();
+          detail = payload.detail || detail;
+        } catch (_) {}
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objUrl;
+      link.download = `${jobId}.${fmt}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objUrl);
+    }
+
+    function renderLinks(jobId) {
+      $("links").innerHTML = `
+        <button id="dlTxt" class="secondary" type="button">下载 TXT</button>
+        <button id="dlSrt" class="secondary" type="button">下载 SRT</button>
+        <button id="dlJson" class="secondary" type="button">下载 JSON</button>
+      `;
+      $("dlTxt").onclick = async () => {
+        try { await downloadWithAuth(jobId, "txt"); } catch (err) { setStatus("下载 TXT 失败: " + err.message, "err"); }
+      };
+      $("dlSrt").onclick = async () => {
+        try { await downloadWithAuth(jobId, "srt"); } catch (err) { setStatus("下载 SRT 失败: " + err.message, "err"); }
+      };
+      $("dlJson").onclick = async () => {
+        try { await downloadWithAuth(jobId, "json"); } catch (err) { setStatus("下载 JSON 失败: " + err.message, "err"); }
+      };
+    }
+
+    async function fetchStatus(jobId) {
+      const res = await fetch(`/v1/jobs/${jobId}`, { headers: { "X-API-Key": $("apiKey").value.trim() } });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || JSON.stringify(data));
+      }
+      return data;
+    }
+
+    function stopPolling() {
+      if (state.timer) {
+        clearInterval(state.timer);
+        state.timer = null;
+      }
+    }
+
+    function startPolling(jobId) {
+      stopPolling();
+      state.timer = setInterval(async () => {
+        try {
+          const data = await fetchStatus(jobId);
+          setStatus(JSON.stringify(data, null, 2), data.status === "failed" ? "err" : (data.status === "succeeded" ? "ok" : "warn"));
+          if (data.status === "succeeded") {
+            renderLinks(jobId);
+            stopPolling();
+          }
+          if (data.status === "failed") {
+            stopPolling();
+          }
+        } catch (err) {
+          setStatus("查询失败: " + err.message, "err");
+          stopPolling();
+        }
+      }, 3000);
+    }
+
+    $("submitBtn").addEventListener("click", async () => {
+      const url = $("url").value.trim();
+      if (!url) {
+        setStatus("请先填写视频链接。", "err");
+        return;
+      }
+
+      const payload = {
+        url,
+        preferred_langs: $("langs").value.split(",").map((s) => s.trim()).filter(Boolean),
+        force_whisper: $("forceWhisper").value === "true",
+        output_formats: ["txt", "srt", "json"],
+        whisper_language: $("whisperLang").value.trim() || null,
+        priority: $("priority").value
+      };
+
+      setStatus("正在提交任务...", "warn");
+      $("links").innerHTML = "";
+      try {
+        const res = await fetch("/v1/jobs", { method: "POST", headers: apiHeaders(), body: JSON.stringify(payload) });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || JSON.stringify(data));
+        }
+        $("jobId").value = data.job_id;
+        setStatus("任务已提交:\\n" + JSON.stringify(data, null, 2), "ok");
+        startPolling(data.job_id);
+      } catch (err) {
+        setStatus("提交失败: " + err.message, "err");
+      }
+    });
+
+    $("checkBtn").addEventListener("click", async () => {
+      const jobId = $("jobId").value.trim();
+      if (!jobId) {
+        setStatus("请先填写 Job ID。", "err");
+        return;
+      }
+      try {
+        const data = await fetchStatus(jobId);
+        setStatus(JSON.stringify(data, null, 2), data.status === "failed" ? "err" : (data.status === "succeeded" ? "ok" : "warn"));
+        if (data.status === "succeeded") {
+          renderLinks(jobId);
+        }
+      } catch (err) {
+        setStatus("查询失败: " + err.message, "err");
+      }
+    });
+  </script>
+</body>
+</html>
+"""
+
 
 def _parse_datetime(raw: str | None) -> datetime:
     if not raw:
@@ -29,7 +259,7 @@ def _parse_datetime(raw: str | None) -> datetime:
 
 @app.middleware("http")
 async def api_key_middleware(request: Request, call_next):
-    open_paths = {"/healthz", "/readyz", "/docs", "/openapi.json", "/docs/oauth2-redirect"}
+    open_paths = {"/", "/ui", "/healthz", "/readyz", "/docs", "/openapi.json", "/docs/oauth2-redirect"}
 
     if request.url.path in open_paths or request.url.path.startswith("/redoc"):
         return await call_next(request)
@@ -42,6 +272,16 @@ async def api_key_middleware(request: Request, call_next):
         return JSONResponse(status_code=403, content={"detail": "Invalid API key"})
 
     return await call_next(request)
+
+
+@app.get("/", include_in_schema=False)
+def index() -> RedirectResponse:
+    return RedirectResponse(url="/ui")
+
+
+@app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
+def ui_page() -> HTMLResponse:
+    return HTMLResponse(content=UI_HTML)
 
 
 @app.get("/healthz")

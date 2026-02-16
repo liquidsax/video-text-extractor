@@ -78,8 +78,23 @@ docker compose --profile gpu -f docker-compose.yml -f docker-compose.gpu.yml up 
 
 - Swagger 文档：`http://localhost:8000/docs`
 - 健康检查：`http://localhost:8000/healthz`
+- 网页操作台：`http://localhost:8000/ui`
 
-## 5. API 使用说明
+## 5. 网页使用（推荐）
+
+1. 打开 `http://localhost:8000/ui`
+2. 在 `API Key` 输入框填写你 `.env` 中的 `API_KEY` 值
+3. 填写 B 站视频链接（例如 `https://www.bilibili.com/video/BV...`）
+4. 点击“提交任务”
+5. 等待状态变为 `succeeded`
+6. 点击下载 `TXT / SRT / JSON`
+
+说明：
+
+- 这个 `API Key` 是你自己服务的访问口令，不是 OpenAI Key。
+- 网页只是把你填的 key 放到请求头 `X-API-Key` 调本服务，不会自动写入 Git。
+
+## 6. API 使用说明
 
 除 `/healthz` 和 `/readyz` 外，其余接口都需要请求头：
 
@@ -149,7 +164,7 @@ curl -H "X-API-Key: change-this-key" \
   "http://localhost:8000/v1/jobs/<job_id>/result?format=txt" -o result.txt
 ```
 
-## 6. 输出文件说明
+## 7. 输出文件说明
 
 每个任务会在 `data/jobs/<job_id>/` 生成结果：
 
@@ -157,7 +172,7 @@ curl -H "X-API-Key: change-this-key" \
 - `result.srt`：时间轴字幕
 - `result.json`：结构化段落 + 视频元信息
 
-## 7. 常用配置（.env）
+## 8. 常用配置（.env）
 
 - `API_KEY`：接口鉴权密钥
 - `REDIS_URL`：Redis 地址
@@ -167,7 +182,7 @@ curl -H "X-API-Key: change-this-key" \
 - `WHISPER_DEVICE`：`auto/cpu/cuda`
 - `RUN_PROFILE`：`cpu` 或 `gpu`
 
-## 8. 本地开发运行（不走 Docker）
+## 9. 本地开发运行（不走 Docker）
 
 ```bash
 cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
@@ -182,7 +197,7 @@ uvicorn api.main:app --reload --port 8000
 python -m worker.run
 ```
 
-## 9. 常见问题
+## 10. 常见问题
 
 1. 任务一直 `queued`
 `worker` 未启动或 Redis 连接失败。先检查 `docker compose logs worker redis`。
@@ -208,3 +223,14 @@ docker compose --profile cpu up
 
 6. 启动报错 `extra_forbidden`（`run_profile` / `compose_profiles`）
 这是旧 `.env` 中包含了框架不识别的字段。最新版本已兼容忽略额外字段；如果你仍在使用旧镜像，请重建。并建议删除 `.env` 里的 `COMPOSE_PROFILES`。
+
+7. API Key 会不会被上传到 Git
+默认不会。本项目的 `.gitignore` 已忽略 `.env`。你可以用下面命令自检：
+
+```bash
+cd /Users/r3yna/Desktop/CodexProjects
+git check-ignore -v services/video-text-extractor/.env
+git ls-files | rg "video-text-extractor/.env$"
+```
+
+如果第二条命令没有输出，就说明 `.env` 没被 Git 跟踪。
