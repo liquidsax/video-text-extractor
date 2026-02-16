@@ -10,8 +10,6 @@
 - `REST API + Swagger` 调用方式
 - `Redis + RQ` 异步队列（支持重试）
 
-项目路径：`/Users/r3yna/Desktop/CodexProjects/services/video-text-extractor`
-
 ## 1. 工作流程
 
 1. API 接收任务（视频 URL、语言偏好等）。
@@ -46,12 +44,19 @@
 
 - 直接使用 CPU profile，无需 CUDA
 
+### 3.4 隐私与安全（重要）
+
+- 本项目默认不提交本地密钥与运行产物：`.env`、`data/jobs/*`
+- 仓库中仅保留 `data/jobs/.gitkeep` 用于目录占位
+- 请不要在文档、代码、配置中写入本机绝对路径（例如包含个人用户名或本机盘符的路径）
+- 发布前建议执行敏感路径检查脚本（见下文“安全检查”）
+
 ## 4. 一键启动（Docker）
 
 先准备 `.env`：
 
 ```bash
-cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
+cd <project-root>
 cp .env.example .env
 ```
 
@@ -64,14 +69,14 @@ cp .env.example .env
 ### 4.1 Mac mini（CPU）
 
 ```bash
-cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
+cd <project-root>
 docker compose --profile cpu up --build
 ```
 
 ### 4.2 Windows + 3060（GPU）
 
 ```bash
-cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
+cd <project-root>
 docker compose --profile gpu -f docker-compose.yml -f docker-compose.gpu.yml up --build
 ```
 
@@ -219,7 +224,7 @@ curl -H "X-API-Key: change-this-key" \
 ## 9. 本地开发运行（不走 Docker）
 
 ```bash
-cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
+cd <project-root>
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -249,7 +254,7 @@ python -m worker.run
 先确认使用的是本项目目录下的 `Dockerfile`（基底应为 Python 3.12）。然后清缓存重建：
 
 ```bash
-cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
+cd <project-root>
 docker compose down
 docker compose build --no-cache
 docker compose --profile cpu up
@@ -262,7 +267,7 @@ docker compose --profile cpu up
 默认不会。本项目的 `.gitignore` 已忽略 `.env`。你可以用下面命令自检：
 
 ```bash
-cd /Users/r3yna/Desktop/CodexProjects
+cd <project-root>
 git check-ignore -v services/video-text-extractor/.env
 git ls-files | rg "video-text-extractor/.env$"
 ```
@@ -278,7 +283,7 @@ git ls-files | rg "video-text-extractor/.env$"
 可用下面命令做管理员排查：
 
 ```bash
-cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
+cd <project-root>
 
 # 1) 看业务任务状态（含 rq_job_id）
 docker compose exec -T redis redis-cli HGETALL vte:job:<job_id>
@@ -289,4 +294,21 @@ docker compose exec -T redis redis-cli LLEN rq:queue:jobs_high
 
 # 3) 看 worker 运行异常
 docker compose logs -f worker
+```
+
+## 11. 安全检查（发布前必跑）
+
+项目内置敏感路径扫描脚本，可在提交前或发布前执行：
+
+```bash
+cd <project-root>
+bash scripts/check-sensitive-paths.sh
+```
+
+如果需要本地提交自动拦截（推荐）：
+
+```bash
+cd <project-root>
+git config core.hooksPath .githooks
+chmod +x .githooks/pre-commit
 ```
