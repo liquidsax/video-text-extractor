@@ -1,0 +1,9 @@
+[project]
+name = "video-text-extractor"
+version = "0.1.0"
+description = "Cross-platform video-to-text extraction service with yt-dlp and faster-whisper"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
