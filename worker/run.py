@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from rq import Connection, Queue, Worker
+from rq import Queue, Worker
 
 from core.config import get_settings
 from core.logging_utils import configure_logging
@@ -17,9 +17,8 @@ def main() -> None:
         Queue(settings.queue_default, connection=redis_conn),
     ]
 
-    with Connection(redis_conn):
-        worker = Worker(queues)
-        worker.work(with_scheduler=True)
+    worker = Worker(queues, connection=redis_conn)
+    worker.work(with_scheduler=True)
 
 
 if __name__ == "__main__":

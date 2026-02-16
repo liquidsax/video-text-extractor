@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", case_sensitive=False)
+    model_config = SettingsConfigDict(env_file=".env", case_sensitive=False, extra="ignore")
 
     app_name: str = "Video Text Extractor"
     api_key: str = "change-this-key"
@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     whisper_device: str = "auto"
     whisper_cpu_compute_type: str = "int8"
     whisper_gpu_compute_type: str = "float16"
+
+    run_profile: str = "cpu"
 
     log_level: str = "INFO"
 

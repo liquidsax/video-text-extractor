@@ -205,3 +205,6 @@ docker compose down
 docker compose build --no-cache
 docker compose --profile cpu up
 ```
+
+6. 启动报错 `extra_forbidden`（`run_profile` / `compose_profiles`）
+这是旧 `.env` 中包含了框架不识别的字段。最新版本已兼容忽略额外字段；如果你仍在使用旧镜像，请重建。并建议删除 `.env` 里的 `COMPOSE_PROFILES`。
