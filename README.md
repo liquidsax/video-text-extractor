@@ -1,49 +1,98 @@
-# Video Text Extractor (MVP)
+# 视频文字摘取工具（MVP）中文说明
 
-跨平台视频文字摘取服务：优先抓取字幕，无字幕则使用 faster-whisper 转录。
+这是一个跨平台视频转文字服务，支持：
 
-## 功能
+- 输入任意 `yt-dlp` 可解析视频链接
+- 优先抓取平台字幕（CC/自动字幕）
+- 无字幕时自动切换 `faster-whisper` 转录
+- 输出 `txt`、`srt`、`json`
+- `REST API + Swagger` 调用方式
+- `Redis + RQ` 异步队列（支持重试）
 
-- 输入：任意 `yt-dlp` 可解析视频链接
-- 输出：`txt` + `srt` + `json`
-- 路由：`REST API + Swagger (/docs)`
-- 调度：`Redis + RQ` 异步队列
-- 安全：`X-API-Key` 鉴权（`/healthz`、`/readyz` 免鉴权）
+项目路径：`/Users/r3yna/Desktop/CodexProjects/services/video-text-extractor`
 
-## 目录
+## 1. 工作流程
 
-- `/Users/r3yna/Desktop/CodexProjects/services/video-text-extractor/api`
-- `/Users/r3yna/Desktop/CodexProjects/services/video-text-extractor/core`
-- `/Users/r3yna/Desktop/CodexProjects/services/video-text-extractor/worker`
-- `/Users/r3yna/Desktop/CodexProjects/services/video-text-extractor/tests`
+1. API 接收任务（视频 URL、语言偏好等）。
+2. Worker 先尝试字幕直取（快、便宜）。
+3. 字幕不可用时，下载音频并执行 Whisper 转录。
+4. 统一导出 `txt/srt/json` 结果。
+5. 通过任务接口查询状态并下载文件。
 
-## 快速启动（Docker Compose）
+## 2. 目录结构
 
-1. 准备环境变量
+- `api/`：FastAPI 接口与鉴权
+- `worker/`：RQ worker 与任务执行
+- `core/`：核心逻辑（yt-dlp、字幕解析、转录、输出、存储）
+- `tests/`：测试用例
+- `data/jobs/`：任务输出目录（每个任务一个子目录）
+
+## 3. 环境准备
+
+### 3.1 必备
+
+- Docker + Docker Compose（推荐）
+- 可联网访问目标视频站点
+- 局域网调用场景下，确保 8000 端口可访问
+
+### 3.2 Windows + RTX 3060（GPU 模式）
+
+- 安装最新 NVIDIA 驱动
+- Docker Desktop 开启 GPU 支持（WSL2 后端）
+- 验证 `docker` 能识别 GPU（可选）
+
+### 3.3 Mac mini（CPU 模式）
+
+- 直接使用 CPU profile，无需 CUDA
+
+## 4. 一键启动（Docker）
+
+先准备 `.env`：
 
 ```bash
 cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
 cp .env.example .env
 ```
 
-2. CPU 模式（Mac mini）
+建议至少修改：
+
+- `API_KEY`
+- `REDIS_URL`（默认 `redis://redis:6379/0`）
+- `WHISPER_MODEL`（默认 `small`）
+
+### 4.1 Mac mini（CPU）
 
 ```bash
+cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
 docker compose --profile cpu up --build
 ```
 
-3. GPU 模式（Windows + 3060）
+### 4.2 Windows + 3060（GPU）
 
 ```bash
+cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
 docker compose --profile gpu -f docker-compose.yml -f docker-compose.gpu.yml up --build
 ```
 
-## API 示例
+启动后可访问：
 
-创建任务：
+- Swagger 文档：`http://localhost:8000/docs`
+- 健康检查：`http://localhost:8000/healthz`
+
+## 5. API 使用说明
+
+除 `/healthz` 和 `/readyz` 外，其余接口都需要请求头：
+
+`X-API-Key: 你的API_KEY`
+
+### 5.1 创建任务
+
+`POST /v1/jobs`
+
+示例：
 
 ```bash
-curl -X POST http://localhost:8000/v1/jobs \
+curl -X POST "http://localhost:8000/v1/jobs" \
   -H "Content-Type: application/json" \
   -H "X-API-Key: change-this-key" \
   -d '{
@@ -56,40 +105,103 @@ curl -X POST http://localhost:8000/v1/jobs \
   }'
 ```
 
-查询状态：
+返回示例：
+
+```json
+{
+  "job_id": "3f8f1c3e-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+  "status": "queued",
+  "created_at": "2026-02-16T12:00:00+00:00"
+}
+```
+
+### 5.2 查询任务状态
+
+`GET /v1/jobs/{job_id}`
 
 ```bash
 curl -H "X-API-Key: change-this-key" \
-  http://localhost:8000/v1/jobs/<job_id>
+  "http://localhost:8000/v1/jobs/<job_id>"
 ```
 
-下载结果：
+状态值：
+
+- `queued`
+- `running`
+- `succeeded`
+- `failed`
+
+### 5.3 获取产物列表
+
+`GET /v1/jobs/{job_id}/artifacts`
 
 ```bash
 curl -H "X-API-Key: change-this-key" \
-  "http://localhost:8000/v1/jobs/<job_id>/result?format=txt"
+  "http://localhost:8000/v1/jobs/<job_id>/artifacts"
 ```
 
-## 本地开发（不使用 Docker）
+### 5.4 下载结果文件
+
+`GET /v1/jobs/{job_id}/result?format=txt|srt|json`
+
+```bash
+curl -H "X-API-Key: change-this-key" \
+  "http://localhost:8000/v1/jobs/<job_id>/result?format=txt" -o result.txt
+```
+
+## 6. 输出文件说明
+
+每个任务会在 `data/jobs/<job_id>/` 生成结果：
+
+- `result.txt`：纯文本
+- `result.srt`：时间轴字幕
+- `result.json`：结构化段落 + 视频元信息
+
+## 7. 常用配置（.env）
+
+- `API_KEY`：接口鉴权密钥
+- `REDIS_URL`：Redis 地址
+- `MAX_RETRIES`：失败重试次数（默认 2）
+- `RETRY_BASE_SECONDS`：重试初始间隔（默认 5）
+- `WHISPER_MODEL`：模型名（如 `small`、`medium`）
+- `WHISPER_DEVICE`：`auto/cpu/cuda`
+- `RUN_PROFILE`：`cpu` 或 `gpu`
+
+## 8. 本地开发运行（不走 Docker）
 
 ```bash
 cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 启动 redis 后，分别运行
+# 终端1：启动 API
 uvicorn api.main:app --reload --port 8000
+
+# 终端2：启动 worker（需先准备 redis）
 python -m worker.run
 ```
 
-## 失败重试
+## 9. 常见问题
 
-- 默认自动重试 2 次
-- 默认间隔：5s、25s（指数退避）
+1. 任务一直 `queued`
+`worker` 未启动或 Redis 连接失败。先检查 `docker compose logs worker redis`。
 
-## 二期扩展
+2. GPU 没有被使用
+确认是 `gpu` profile 启动，并且 Docker Desktop 的 GPU 支持已开启。
 
-- OCR 硬字幕兜底（抽帧 + OCR）
-- 多 worker 水平扩容
-- 更细粒度并发/速率控制
+3. 返回 401/403
+确认请求头 `X-API-Key` 存在且与 `.env` 的 `API_KEY` 一致。
+
+4. 某些视频失败
+可能是链接失效、地区限制、登录限制或 DRM，不在当前 MVP 支持范围。
+
+5. 构建报错 `No matching distribution found for anyio`
+先确认使用的是本项目目录下的 `Dockerfile`（基底应为 Python 3.12）。然后清缓存重建：
+
+```bash
+cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
+docker compose down
+docker compose build --no-cache
+docker compose --profile cpu up
+```
