@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import traceback
 from datetime import datetime, timezone
 
 
@@ -18,6 +19,11 @@ class JsonFormatter(logging.Formatter):
             payload["job_id"] = getattr(record, "job_id")
         if hasattr(record, "error_code"):
             payload["error_code"] = getattr(record, "error_code")
+        if record.exc_info:
+            exc_type, exc_value, exc_tb = record.exc_info
+            payload["exc_type"] = exc_type.__name__ if exc_type else None
+            payload["exc_message"] = str(exc_value) if exc_value else None
+            payload["traceback"] = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
 
         return json.dumps(payload, ensure_ascii=False)
 

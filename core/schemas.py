@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 AllowedFormat = Literal["txt", "srt", "json"]
 Priority = Literal["normal", "high"]
+QueueHealth = Literal["ok", "orphaned", "unknown"]
 
 
 class CreateJobRequest(BaseModel):
@@ -40,6 +41,7 @@ class JobStatusResponse(BaseModel):
     message: str | None = None
     source: str | None = None
     language: str | None = None
+    queue_health: QueueHealth = "unknown"
     error_code: str | None = None
     error_message: str | None = None
     created_at: datetime

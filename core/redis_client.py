@@ -11,3 +11,9 @@ from core.config import get_settings
 def get_redis() -> Redis:
     settings = get_settings()
     return Redis.from_url(settings.redis_url, decode_responses=True)
+
+
+@lru_cache(maxsize=1)
+def get_rq_redis() -> Redis:
+    settings = get_settings()
+    return Redis.from_url(settings.redis_url, decode_responses=False)

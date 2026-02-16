@@ -4,14 +4,14 @@ from rq import Queue, Worker
 
 from core.config import get_settings
 from core.logging_utils import configure_logging
-from core.redis_client import get_redis
+from core.redis_client import get_rq_redis
 
 
 def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
 
-    redis_conn = get_redis()
+    redis_conn = get_rq_redis()
     queues = [
         Queue(settings.queue_high, connection=redis_conn),
         Queue(settings.queue_default, connection=redis_conn),

@@ -27,10 +27,10 @@ def process_job_task(job_id: str) -> dict:
         )
         raise ValueError(f"Job payload not found for {job_id}")
 
-    store.update_job(job_id, status="running", progress=1, message="Started")
+    store.update_job(job_id, status="running", progress=1, message="Started", queue_health="ok")
 
     def progress_callback(progress: float, message: str) -> None:
-        store.update_job(job_id, status="running", progress=progress, message=message)
+        store.update_job(job_id, status="running", progress=progress, message=message, queue_health="ok")
 
     try:
         result = run_pipeline(job_id, payload, progress_callback)
@@ -41,6 +41,7 @@ def process_job_task(job_id: str) -> dict:
             message="Completed",
             source=result.source,
             language=result.language,
+            queue_health="ok",
             artifacts=result.artifacts,
             error_code="",
             error_message="",
@@ -65,6 +66,7 @@ def process_job_task(job_id: str) -> dict:
                 job_id,
                 status="queued",
                 message=f"Retrying after failure ({retries_left} retries left)",
+                queue_health="ok",
                 error_code=error_code,
                 error_message=str(exc),
             )
@@ -74,6 +76,7 @@ def process_job_task(job_id: str) -> dict:
                 status="failed",
                 progress=100,
                 message="Failed",
+                queue_health="ok",
                 error_code=error_code,
                 error_message=str(exc),
             )

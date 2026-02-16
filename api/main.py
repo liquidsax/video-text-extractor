@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 
 from core.config import get_settings
 from core.logging_utils import configure_logging
-from core.queueing import enqueue_job
+from core.queueing import enqueue_job, inspect_rq_job_health, should_fail_orphaned_job
 from core.schemas import ArtifactsResponse, CreateJobRequest, CreateJobResponse, JobStatusResponse
 from core.store import JobStore
 
@@ -188,6 +188,8 @@ UI_HTML = """
             stopPolling();
           }
           if (data.status === "failed") {
+            const details = [data.error_code || "UNKNOWN_ERROR", data.error_message || "任务失败"].join(" | ");
+            setStatus("任务失败，请修正后重新提交。\\n" + details + "\\n\\n" + JSON.stringify(data, null, 2), "err");
             stopPolling();
           }
         } catch (err) {
@@ -257,6 +259,58 @@ def _parse_datetime(raw: str | None) -> datetime:
     return datetime.fromisoformat(raw)
 
 
+def _seconds_since(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - dt).total_seconds()
+
+
+def _heal_orphaned_job_if_needed(job_id: str, record: dict, store_obj: JobStore, grace_seconds: int) -> tuple[dict, str]:
+    if record.get("status") != "queued":
+        return record, "ok"
+
+    age_seconds = _seconds_since(record.get("created_at"))
+    if age_seconds is None or age_seconds < grace_seconds:
+        return record, "unknown"
+
+    try:
+        queue_health, reason = inspect_rq_job_health(
+            record.get("rq_job_id"),
+            queue_names=[settings.queue_high, settings.queue_default],
+        )
+    except Exception:
+        return record, "unknown"
+    if not should_fail_orphaned_job(
+        status=record.get("status", ""),
+        age_seconds=age_seconds,
+        grace_seconds=grace_seconds,
+        queue_health=queue_health,
+    ):
+        return record, queue_health
+
+    error_message = "Job missing in RQ queue/registry after enqueue"
+    if reason:
+        error_message = f"{error_message}: {reason}"
+
+    store_obj.update_job(
+        job_id,
+        status="failed",
+        progress=100,
+        message="Failed",
+        queue_health="orphaned",
+        error_code="JOB_ORPHANED",
+        error_message=error_message,
+    )
+    healed = store_obj.get_job(job_id) or record
+    return healed, "orphaned"
+
+
 @app.middleware("http")
 async def api_key_middleware(request: Request, call_next):
     open_paths = {"/", "/ui", "/healthz", "/readyz", "/docs", "/openapi.json", "/docs/oauth2-redirect"}
@@ -306,7 +360,13 @@ def create_job(payload: CreateJobRequest, x_api_key: str | None = Header(default
     store.create_job(job_id, payload_dict)
 
     try:
-        enqueue_job(job_id, payload.priority)
+        enqueue_result = enqueue_job(job_id, payload.priority)
+        store.update_job(
+            job_id,
+            rq_job_id=enqueue_result.rq_job_id,
+            queue_name=enqueue_result.queue_name,
+            queue_health="ok",
+        )
     except Exception as exc:
         store.update_job(
             job_id,
@@ -335,6 +395,14 @@ def get_job_status(job_id: str, x_api_key: str | None = Header(default=None)) ->
     if not record:
         raise HTTPException(status_code=404, detail="Job not found")
 
+    healed_record, queue_health = _heal_orphaned_job_if_needed(
+        job_id,
+        record,
+        store,
+        grace_seconds=settings.queue_orphan_grace_seconds,
+    )
+    record = healed_record
+
     return JobStatusResponse(
         job_id=record["job_id"],
         status=record["status"],
@@ -342,6 +410,7 @@ def get_job_status(job_id: str, x_api_key: str | None = Header(default=None)) ->
         message=record["message"],
         source=record["source"],
         language=record["language"],
+        queue_health=queue_health if record["status"] == "queued" else (record.get("queue_health") or "ok"),
         error_code=record["error_code"],
         error_message=record["error_message"],
         created_at=_parse_datetime(record["created_at"]),

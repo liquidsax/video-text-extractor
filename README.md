@@ -146,6 +146,13 @@ curl -H "X-API-Key: change-this-key" \
 - `succeeded`
 - `failed`
 
+额外字段：
+
+- `queue_health`：队列健康状态
+- `ok`：任务在队列/注册表中可追踪
+- `unknown`：任务刚入队（宽限期内）或暂时无法判定
+- `orphaned`：检测到孤儿任务，系统会自动标记为 `failed`
+
 ### 5.3 获取产物列表
 
 `GET /v1/jobs/{job_id}/artifacts`
@@ -178,6 +185,7 @@ curl -H "X-API-Key: change-this-key" \
 - `REDIS_URL`：Redis 地址
 - `MAX_RETRIES`：失败重试次数（默认 2）
 - `RETRY_BASE_SECONDS`：重试初始间隔（默认 5）
+- `QUEUE_ORPHAN_GRACE_SECONDS`：孤儿任务判定宽限秒数（默认 20）
 - `WHISPER_MODEL`：模型名（如 `small`、`medium`）
 - `WHISPER_DEVICE`：`auto/cpu/cuda`
 - `RUN_PROFILE`：`cpu` 或 `gpu`
@@ -234,3 +242,25 @@ git ls-files | rg "video-text-extractor/.env$"
 ```
 
 如果第二条命令没有输出，就说明 `.env` 没被 Git 跟踪。
+
+8. 任务长期 `queued`，但看起来没有在执行
+系统会在默认 20 秒后进行“孤儿任务”检查：
+
+- 如果 `queued` 且 `rq_job_id` 不在队列/注册表，会自动标记为 `failed`
+- 错误码为 `JOB_ORPHANED`
+
+可用下面命令做管理员排查：
+
+```bash
+cd /Users/r3yna/Desktop/CodexProjects/services/video-text-extractor
+
+# 1) 看业务任务状态（含 rq_job_id）
+docker compose exec -T redis redis-cli HGETALL vte:job:<job_id>
+
+# 2) 看队列长度
+docker compose exec -T redis redis-cli LLEN rq:queue:jobs
+docker compose exec -T redis redis-cli LLEN rq:queue:jobs_high
+
+# 3) 看 worker 运行异常
+docker compose logs -f worker
+```

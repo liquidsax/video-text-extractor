@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import importlib
 import platform
 from functools import lru_cache
 from pathlib import Path
-
-from faster_whisper import WhisperModel
+from typing import Any
 
 from core.config import Settings
 from core.errors import TranscriptionError
@@ -20,16 +20,31 @@ def resolve_device(settings: Settings) -> str:
 
 
 @lru_cache(maxsize=4)
-def _get_model_cached(model_name: str, device: str, compute_type: str) -> WhisperModel:
-    return WhisperModel(model_name, device=device, compute_type=compute_type)
+def _get_whisper_model_class() -> Any:
+    try:
+        module = importlib.import_module("faster_whisper")
+        return module.WhisperModel
+    except ModuleNotFoundError as exc:
+        raise TranscriptionError(
+            "faster-whisper runtime dependency is missing. Ensure 'requests' is installed in the image.",
+            code="TRANSCRIBER_IMPORT_FAILED",
+        ) from exc
 
 
-def _load_model_with_fallback(settings: Settings) -> tuple[WhisperModel, str]:
+@lru_cache(maxsize=4)
+def _get_model_cached(model_name: str, device: str, compute_type: str) -> Any:
+    model_cls = _get_whisper_model_class()
+    return model_cls(model_name, device=device, compute_type=compute_type)
+
+
+def _load_model_with_fallback(settings: Settings) -> tuple[Any, str]:
     primary_device = resolve_device(settings)
     primary_compute = settings.whisper_gpu_compute_type if primary_device == "cuda" else settings.whisper_cpu_compute_type
 
     try:
         return _get_model_cached(settings.whisper_model, primary_device, primary_compute), primary_device
+    except TranscriptionError:
+        raise
     except Exception:
         if primary_device != "cuda":
             raise
@@ -37,7 +52,10 @@ def _load_model_with_fallback(settings: Settings) -> tuple[WhisperModel, str]:
     # Fallback to CPU if CUDA init fails.
     fallback_device = "cpu"
     fallback_compute = settings.whisper_cpu_compute_type
-    return _get_model_cached(settings.whisper_model, fallback_device, fallback_compute), fallback_device
+    try:
+        return _get_model_cached(settings.whisper_model, fallback_device, fallback_compute), fallback_device
+    except TranscriptionError:
+        raise
 
 
 def transcribe_audio(audio_path: Path, settings: Settings, language: str | None = None) -> tuple[list[Segment], str | None]:

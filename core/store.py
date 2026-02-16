@@ -41,6 +41,9 @@ class JobStore:
             "status": STATUS_QUEUED,
             "progress": "0",
             "message": "Queued",
+            "queue_health": "unknown",
+            "rq_job_id": "",
+            "queue_name": "",
             "source": "",
             "language": "",
             "error_code": "",
@@ -69,6 +72,9 @@ class JobStore:
         message: str | None = None,
         source: str | None = None,
         language: str | None = None,
+        queue_health: str | None = None,
+        rq_job_id: str | None = None,
+        queue_name: str | None = None,
         error_code: str | None = None,
         error_message: str | None = None,
         artifacts: dict[str, str] | None = None,
@@ -85,6 +91,12 @@ class JobStore:
             mapping["source"] = source
         if language is not None:
             mapping["language"] = language
+        if queue_health is not None:
+            mapping["queue_health"] = queue_health
+        if rq_job_id is not None:
+            mapping["rq_job_id"] = rq_job_id
+        if queue_name is not None:
+            mapping["queue_name"] = queue_name
         if error_code is not None:
             mapping["error_code"] = error_code
         if error_message is not None:
@@ -107,6 +119,9 @@ class JobStore:
             "message": raw.get("message") or None,
             "source": raw.get("source") or None,
             "language": raw.get("language") or None,
+            "queue_health": raw.get("queue_health") or "unknown",
+            "rq_job_id": raw.get("rq_job_id") or None,
+            "queue_name": raw.get("queue_name") or None,
             "error_code": raw.get("error_code") or None,
             "error_message": raw.get("error_message") or None,
             "created_at": raw.get("created_at"),

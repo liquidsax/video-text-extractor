@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     max_retries: int = 2
     retry_base_seconds: int = 5
     job_timeout_seconds: int = 7200
+    queue_orphan_grace_seconds: int = 20
 
     ytdlp_bin: str = "yt-dlp"
     ffmpeg_bin: str = "ffmpeg"

@@ -18,5 +18,5 @@ class SubtitleNotFoundError(PipelineError):
 
 
 class TranscriptionError(PipelineError):
-    def __init__(self, message: str) -> None:
-        super().__init__(message=message, code="TRANSCRIPTION_FAILED")
+    def __init__(self, message: str, code: str = "TRANSCRIPTION_FAILED") -> None:
+        super().__init__(message=message, code=code)
