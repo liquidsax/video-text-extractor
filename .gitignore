@@ -3,5 +3,6 @@ __pycache__/
 *.pyc
 .venv/
 .env
+.DS_Store
 /data/jobs/*
 !/data/jobs/.gitkeep
