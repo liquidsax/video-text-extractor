@@ -268,8 +268,8 @@ docker compose --profile cpu up
 
 ```bash
 cd <project-root>
-git check-ignore -v services/video-text-extractor/.env
-git ls-files | rg "video-text-extractor/.env$"
+git check-ignore -v .env
+git ls-files | rg "^\\.env$"
 ```
 
 如果第二条命令没有输出，就说明 `.env` 没被 Git 跟踪。
